@@ -82,6 +82,20 @@ sudo systemctl daemon-reload && sudo systemctl enable --now genvex
 
 Filerne skal have LF-linjeskift. Repoet har `.gitattributes`, der sørger for det.
 
+## Læs alle værdier
+
+`readall.py` læser alle 37 kendte parametre (kun læsning) og skriver dem som `PARAM VÆRDI`.
+Det er nyttigt til at notere dine egne trin-procenter, før du starter broen. Broen skal være
+stoppet imens, fordi scriptet bruger porten direkte:
+
+```bash
+sudo systemctl stop genvex
+python3 readall.py mine_params.txt
+sudo systemctl start genvex
+```
+
+Betydningen af hver parameter står i [PROTOCOL.md](PROTOCOL.md).
+
 ## Alarm i Home Assistant
 
 [ha_automation_genvex_offline.yaml](ha_automation_genvex_offline.yaml) sender en besked til
@@ -97,6 +111,7 @@ telefonen, hvis broen har været offline i 5 minutter, og igen, når den er tilb
 | `genvex.env.example` | Skabelon til MQTT-indstillingerne |
 | `ha_automation_genvex_offline.yaml` | Offline-alarm |
 | `genvex_bridge_servicemode.py` | Ældre version, der bruger service mode (målingerne fryser, et lille hop ved refresh) |
+| `readall.py` | Læs alle parametre fra anlægget (kun læsning) |
 | `genvex_pub.py`, `genvex_sub.py` | Send et valg / log alle `genvex/#`-beskeder |
 | `*_test.py`, `boot_read*.py` | Testscripts fra arbejdet med protokollen |
 | `PROTOCOL.md` | Protokol, parametre og målinger |
@@ -106,7 +121,7 @@ telefonen, hvis broen har været offline i 5 minutter, og igen, når den er tilb
 
 Det her skriver til ventilationsanlæggets indstillinger. Det er testet på ét anlæg (software
 1.16). Brug det på eget ansvar.
-- Notér dine egne trin-procenter, før du starter. De oprindelige værdier står i `ORIGINAL`
+- Notér dine egne trin-procenter med `readall.py`, før du starter. De oprindelige værdier står i `ORIGINAL`
   øverst i `genvex_bridge.py`. Er dine anderledes, så ret dem dér.
 - Rør aldrig `IFS`/`OFS`.
 
