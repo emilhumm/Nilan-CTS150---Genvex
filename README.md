@@ -1,0 +1,115 @@
+# Genvex / Nilan CTS150 i Home Assistant
+
+Styr et Genvex-ventilationsanlæg med Nilan CTS150-styring (panel "NILAN CTS-150 UI version 3.0")
+fra Home Assistant. Der skal ingen ændringer til i anlægget: en Raspberry Pi sidder med et
+USB-kabel i anlæggets serviceport og taler med Home Assistant over MQTT. Tager man kablet ud, er
+alt som før.
+
+## Hvad du får i Home Assistant
+
+- **Ventilation:** en vælger med `Auto (drejeknap)`, `1`, `2`, `3`, `4`.
+- **Målinger hvert 5. sekund:**
+  - temperatur i udsugningsluften (rum), i udeluften og i afkastet
+  - luftfugtighed
+  - det trin, anlægget faktisk kører
+  - alarmkode og bypass
+- **Diagnose:** anlæggets indstillinger (trin-procenter, afrimning, sommer/vinter, fugtstyring,
+  softwareversion), kun til læsning.
+- **Status:** "Styret fra HA" og "Frostsikring".
+
+Alle entiteter oprettes automatisk via MQTT discovery under enheden **Genvex**.
+
+## Sådan virker det
+
+Serviceporten (USB-B i bunden af anlægget) er en STM32 Virtual COM Port med en simpel
+ASCII-protokol, den samme som Nilans *Installer PC Tool* bruger:
+
+```
+G GT3\r          -> +00021\r\n      (læs)
+S F2I +00052\r   -> OK\r\n          (skriv)
+```
+
+Broen ændrer **trin 2's ventilatorprocenter** (drejeknappen står på 2) i stedet for at bruge
+anlæggets service mode. Det har tre fordele:
+
+- målingerne er altid friske
+- der er intet hop i ventilatorerne
+- anlæggets egen afrimning og fugtstyring kører som normalt
+
+| Valg | Trin 2 | Trin 3 (fugt-boost) |
+|---|---|---|
+| Auto | 52/59 % (normal) | 77/87 % (normal) |
+| 1 | 32/36 % | 77/87 % |
+| 2 | 52/59 % | 77/87 % |
+| 3 | 77/87 % | 77/87 % |
+| 4 | 88/100 % | 88/100 % |
+
+- **Fugt-boost:** anlægget skifter selv til trin 3 ved høj fugt. Et boost bliver aldrig
+  langsommere end det valgte trin.
+- **Gendannelse:** procenterne gemmes permanent i anlægget, så broen kun skriver ved skift. Den
+  sætter de oprindelige værdier tilbage ved Auto, når den stopper, og når den starter.
+- **Frostsikring:** falder afkasttemperaturen under 3 °C, skifter broen til Auto i 30 minutter.
+- **Intet 0:** 0 % stopper ikke ventilatorerne. Helt stop = drejeknappen på 0.
+
+Protokollen, parametrene og målingerne bag valgene står i [PROTOCOL.md](PROTOCOL.md).
+
+## Hardware
+
+- Raspberry Pi (testet på en Pi 1 Model B med Raspberry Pi OS Lite 32-bit, Debian 13 Trixie)
+- USB A-til-B-kabel til anlæggets serviceport
+- Home Assistant med Mosquitto-add-on'en og MQTT-integrationen
+
+## Installation på Pi'en
+
+```bash
+sudo apt update && sudo apt install -y python3-serial python3-paho-mqtt
+
+# Filerne til hjemmemappen. genvex.service bruger brugeren "pi" og /home/pi;
+# ret User= og stierne i den, hvis broen skal køre som en anden bruger.
+cp genvex_bridge.py genvex.service ~/
+cp genvex.env.example ~/genvex.env && nano ~/genvex.env && chmod 600 ~/genvex.env
+
+# Test først manuelt
+set -a; . ~/genvex.env; set +a; python3 ~/genvex_bridge.py
+
+# Installér som service
+sudo cp ~/genvex.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now genvex
+```
+
+`genvex.env` indeholder `MQTT_HOST`, `MQTT_USER` og `MQTT_PASS`. Brug en separat HA-bruger
+(Indstillinger > Personer > Brugere). Navnene `homeassistant` og `addons` er reserverede.
+
+Filerne skal have LF-linjeskift. Repoet har `.gitattributes`, der sørger for det.
+
+## Alarm i Home Assistant
+
+[ha_automation_genvex_offline.yaml](ha_automation_genvex_offline.yaml) sender en besked til
+telefonen, hvis broen har været offline i 5 minutter, og igen, når den er tilbage. Ret
+`notify.mobile_app_din_telefon` til din egen telefon (Udviklerværktøjer > Handlinger).
+
+## Filer
+
+| Fil | Hvad |
+|---|---|
+| `genvex_bridge.py` | Broen |
+| `genvex.service` | systemd-unit |
+| `genvex.env.example` | Skabelon til MQTT-indstillingerne |
+| `ha_automation_genvex_offline.yaml` | Offline-alarm |
+| `genvex_bridge_servicemode.py` | Ældre version, der bruger service mode (målingerne fryser, et lille hop ved refresh) |
+| `genvex_pub.py`, `genvex_sub.py` | Send et valg / log alle `genvex/#`-beskeder |
+| `*_test.py`, `boot_read*.py` | Testscripts fra arbejdet med protokollen |
+| `PROTOCOL.md` | Protokol, parametre og målinger |
+| `params_2026-12-08.txt` | Alle parametre fra et anlæg (software 1.16) |
+
+## Advarsel
+
+Det her skriver til ventilationsanlæggets indstillinger. Det er testet på ét anlæg (software
+1.16). Brug det på eget ansvar.
+- Notér dine egne trin-procenter, før du starter. De oprindelige værdier står i `ORIGINAL`
+  øverst i `genvex_bridge.py`. Er dine anderledes, så ret dem dér.
+- Rør aldrig `IFS`/`OFS`.
+
+## Licens
+
+[MIT](LICENSE)

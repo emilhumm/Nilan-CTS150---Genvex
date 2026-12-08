@@ -1,0 +1,16 @@
+[Unit]
+# Ret "pi" (User= og stierne) til den bruger, broen skal køre som.
+Description=Genvex <-> Home Assistant (MQTT)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+SupplementaryGroups=dialout
+EnvironmentFile=/home/pi/genvex.env
+ExecStart=/usr/bin/python3 /home/pi/genvex_bridge.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

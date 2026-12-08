@@ -1,0 +1,41 @@
+alias: Genvex - broen er offline
+description: >-
+  Besked hvis Pi'en eller broen til Genvex har været væk i 5 minutter. Var et trin fra HA
+  valgt, kører anlæggets trin 2 stadig med den hastighed, indtil broen starter igen.
+triggers:
+  - trigger: state
+    entity_id: select.genvex_ventilation
+    to: unavailable
+    for: "00:05:00"
+    id: offline
+  - trigger: state
+    entity_id: select.genvex_ventilation
+    from: unavailable
+    id: online
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: offline
+        sequence:
+          - action: notify.mobile_app_din_telefon
+            data:
+              title: Genvex-broen er offline
+              message: >-
+                Pi'en eller broen har været væk i 5 minutter (sidste valg:
+                {{ trigger.from_state.state }}).
+                {% if trigger.from_state.state not in ['Auto (drejeknap)', 'unknown', 'unavailable'] %}
+                Trin 2 kører stadig med den valgte hastighed, til broen starter igen.
+                {% endif %}
+      - conditions:
+          - condition: trigger
+            id: online
+          # kun efter et rigtigt udfald, ikke ved genstart af HA
+          - condition: template
+            value_template: "{{ (now() - trigger.from_state.last_changed).total_seconds() > 300 }}"
+        sequence:
+          - action: notify.mobile_app_din_telefon
+            data:
+              title: Genvex-broen kører igen
+              message: Broen er tilbage og har sat anlæggets oprindelige procenter (Auto).
+mode: queued

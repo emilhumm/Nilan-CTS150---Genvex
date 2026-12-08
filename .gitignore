@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.env
+!genvex.env.example
+*.log
+HANDOVER.md
+HA-HANDOVER-GENVEX.md
