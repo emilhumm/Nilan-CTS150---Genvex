@@ -69,6 +69,32 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
   præcis de 37 parametre ovenfor. Alle andre navne gav `ERR`.
 - **Fugt-drejeknappen på panelet kan ikke læses.** Med knappen på 30 og på 45 var alle 37
   parametre ens. LHL/HHL er trinnene, fugtstyringen skifter til, ikke knappens grænse.
+- **Udsugning er ca. 1,13 × indblæsning i alle fire trin** (36/32, 59/52, 87/77, 100/88). Det
+  ligner en bevidst indregulering, sandsynligvis et let undertryk i boligen, så fugtig luft ikke
+  presses ud i konstruktionen. Procenterne er ventilatorhastighed, ikke luftmængde. Bevar forholdet,
+  hvis du skriver nye værdier.
+- **Effekt pr. trin** (målt på stikket, drejeknap på 2): 32 % ≈ 10 W, 52 % ≈ 16 W, 77 % ≈ 36 W,
+  88 % ≈ 58–60 W. Effekten stiger meget hurtigere end hastigheden, så springet 2 → 3 er størst.
+
+## Afrimning
+
+- **Anlægget melder ikke, når det afrimer.** Den fulde scanning fandt ingen parameter for det, og
+  GFI/GFO viser kun trinnet. Kun indstillingerne kan læses: start under DST (3 °C) i DTI (5,
+  formodentlig minutter), stop ved DSP (7 °C) eller efter DMT (30).
+- **GT4 er afrimningssensoren.** I fire dage (december, udeluft ned til 0 °C) faldt GT4 til 2 °C
+  flere gange, men aldrig under 3 °C i mere end 4,6 min i træk, og effekten lå fast på ca. 16 W.
+  Der kom altså ingen afrimning, og der er endnu ikke set en.
+- Broens frostsikring (GT4 < 3 °C → Auto i 30 min) er ikke anlæggets afrimning. Den gør kun noget,
+  når et trin fra HA er valgt.
+- **En afrimning kan ikke startes udefra.** Den eneste vej ville være at skrive D-parametrene
+  (f.eks. hæve DST), og det er utestet og gemmes permanent. Det er ikke prøvet.
+- **Afrimningen kan gættes i Home Assistant** ud fra GT4 og effekten på stikket:
+  [ha_template_genvex_defrost.yaml](ha_template_genvex_defrost.yaml). Først når GT4 har været
+  kold, tæller et fald i effekten under det normale for det trin, anlægget melder (så fugtstyringens
+  trinskift ikke tæller). Det samme gør et skift ned til trin 1, mens GT4 stiger. Signaturen er et
+  gæt, indtil en rigtig afrimning er set.
+- Fugtstyringens trinskift ses i GFI/GFO, og effekten følger inden for få sekunder. Normale
+  trinskift ligger kun 1–4 s under 75 % af den forventede effekt.
 
 ## Måde 1: trin-procenterne (F1I–F4O), anbefalet
 

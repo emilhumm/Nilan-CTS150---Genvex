@@ -1,0 +1,117 @@
+# Genvex/Nilan CTS150: udledt afrimning i Home Assistant (se "Afrimning" i PROTOCOL.md)
+#
+# Anlægget melder ikke, når det afrimer, så disse skabeloner gætter det ud fra afkasttemperaturen
+# (GT4) og effekten målt på anlæggets stik. Signaturen er IKKE bekræftet med en rigtig afrimning
+# endnu; ret grænserne, når du har set en i historikken.
+#
+# Kræver en effektmåler på anlæggets stik (f.eks. en Shelly Plug). Ret sensor.din_effektmaaler.
+# Entity-id'erne for broens sensorer er dem, en ny installation får (enheden "Genvex"); tjek dine
+# egne under Indstillinger > Enheder > Genvex. Wattene i expected power er målt på ét anlæg
+# (software 1.16) og passer måske ikke på dit; mål dine egne pr. trin.
+#
+# Indsæt listen herunder under "template:" i configuration.yaml (eller i din template-fil).
+
+# Normal effekt for det trin, anlægget melder (GFI), ud fra trinnets indblæsnings-%. En fugtstyret
+# trinskift flytter den med, så den ikke ligner en afrimning.
+- sensor:
+    - name: "Genvex expected power"
+      unique_id: genvex_expected_power
+      unit_of_measurement: W
+      device_class: power
+      state_class: measurement
+      state: >
+        {% set step = states('sensor.genvex_trin_indblaesning') | int(0) %}
+        {% set pct = states('sensor.genvex_trin_' ~ step ~ '_indblaesning') | float(0) %}
+        {# (indblæsning %, watt) målt med drejeknappen på 2 #}
+        {% set pts = [[0, 8], [32, 10], [52, 16], [77, 36], [88, 59], [100, 75]] %}
+        {% set ns = namespace(w=pts[-1][1]) %}
+        {% for i in range(pts | length - 1) | reverse %}
+          {% if pct <= pts[i + 1][0] %}
+            {% set ns.w = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * (pct - pts[i][0]) / (pts[i + 1][0] - pts[i][0]) %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.w | round(1) }}
+      availability: >
+        {% set step = states('sensor.genvex_trin_indblaesning') | int(0) %}
+        {{ step in [1, 2, 3, 4] and is_number(states('sensor.genvex_trin_' ~ step ~ '_indblaesning')) }}
+
+# Signalet: not armed / armed / power / step.
+#   armed: GT4 har læst under Afrimning start T inden for 40 min (start time 5 + maximal time 30 + 5).
+#          Anlægget kan kun afrime efter en kold GT4, så fugtstyringen alene kan aldrig slå det til.
+#   power: armed, og effekten er under 75 % af expected power (ventilatorerne er sat ned, selvom det
+#          meldte trin ikke er ændret). Normale trinskift ligger under grænsen i højst få sekunder.
+#   step:  armed, anlægget melder trin 1, og GT4 er steget 2 °C over sit minimum siden armed (en
+#          afrimning, der skifter trin; et fugtstyret skift ned får i stedet GT4 til at falde).
+# Attributterne bærer tilstanden mellem opdateringer (this.attributes = de forrige værdier).
+- trigger:
+    - trigger: time_pattern
+      seconds: "/30"
+    - trigger: state
+      entity_id:
+        - sensor.din_effektmaaler
+        - sensor.genvex_temperatur_afkast
+        - sensor.genvex_trin_indblaesning
+        - sensor.genvex_expected_power
+  sensor:
+    - name: "Genvex defrost signal"
+      unique_id: genvex_defrost_signal
+      icon: mdi:snowflake-alert
+      state: >
+        {%- set a = this.attributes if (this is defined and this.attributes is defined) else {} %}
+        {%- set gt4 = states('sensor.genvex_temperatur_afkast') | float(none) %}
+        {%- set cold = gt4 is not none and gt4 < states('sensor.genvex_afrimning_start_t') | float(3) %}
+        {%- set cold_ts = now().timestamp() if cold else a.get('last_cold_ts', 0) | float(0) %}
+        {%- set armed = now().timestamp() - cold_ts < 40 * 60 %}
+        {%- set lows = [a.get('gt4_low'), gt4] | reject('none') | list %}
+        {%- set low = (lows | min) if armed and lows else none %}
+        {%- set w = states('sensor.din_effektmaaler') | float(none) %}
+        {%- set exp = states('sensor.genvex_expected_power') | float(none) %}
+        {%- if not armed %}not armed
+        {%- elif w is not none and exp is not none and w < 0.75 * exp %}power
+        {%- elif states('sensor.genvex_trin_indblaesning') == '1' and gt4 is not none and low is not none and gt4 >= low + 2 %}step
+        {%- else %}armed{% endif %}
+      attributes:
+        last_cold_ts: >
+          {%- set a = this.attributes if (this is defined and this.attributes is defined) else {} %}
+          {%- set gt4 = states('sensor.genvex_temperatur_afkast') | float(none) %}
+          {%- set cold = gt4 is not none and gt4 < states('sensor.genvex_afrimning_start_t') | float(3) %}
+          {{ (now().timestamp() if cold else a.get('last_cold_ts', 0) | float(0)) | int }}
+        gt4_low: >
+          {%- set a = this.attributes if (this is defined and this.attributes is defined) else {} %}
+          {%- set gt4 = states('sensor.genvex_temperatur_afkast') | float(none) %}
+          {%- set cold = gt4 is not none and gt4 < states('sensor.genvex_afrimning_start_t') | float(3) %}
+          {%- set cold_ts = now().timestamp() if cold else a.get('last_cold_ts', 0) | float(0) %}
+          {%- set lows = [a.get('gt4_low'), gt4] | reject('none') | list %}
+          {{ (lows | min) if (now().timestamp() - cold_ts < 40 * 60) and lows else none }}
+
+# Afrimning sandsynlig: signalet "power" eller "step" i 1 minut.
+- binary_sensor:
+    - name: "Genvex defrost likely"
+      unique_id: genvex_defrost_likely
+      icon: mdi:snowflake-melt
+      delay_on: "00:01:00"
+      delay_off: "00:01:00"
+      state: "{{ states('sensor.genvex_defrost_signal') in ['power', 'step'] }}"
+      availability: "{{ states('sensor.genvex_defrost_signal') not in ['unknown', 'unavailable'] }}"
+      attributes:
+        reason: "{{ states('sensor.genvex_defrost_signal') }}"
+
+# Valgfrit, under "sensor:": antal og tid pr. dag.
+#
+# - platform: history_stats
+#   name: Genvex defrosts today
+#   unique_id: genvex_defrosts_today
+#   entity_id: binary_sensor.genvex_defrost_likely
+#   state: ["on"]
+#   type: count
+#   start: "{{ today_at() }}"
+#   end: "{{ now() }}"
+#
+# - platform: history_stats
+#   name: Genvex defrost time today
+#   unique_id: genvex_defrost_time_today
+#   entity_id: binary_sensor.genvex_defrost_likely
+#   state: ["on"]
+#   type: time
+#   start: "{{ today_at() }}"
+#   end: "{{ now() }}"

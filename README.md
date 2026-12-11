@@ -102,6 +102,12 @@ Betydningen af hver parameter står i [PROTOCOL.md](PROTOCOL.md).
 telefonen, hvis broen har været offline i 5 minutter, og igen, når den er tilbage. Ret
 `notify.mobile_app_din_telefon` til din egen telefon (Udviklerværktøjer > Handlinger).
 
+## Afrimning i Home Assistant
+
+Anlægget melder ikke, når det afrimer. [ha_template_genvex_defrost.yaml](ha_template_genvex_defrost.yaml)
+gætter det ud fra afkasttemperaturen og effekten på anlæggets stik (kræver en effektmåler, f.eks.
+en Shelly Plug). Baggrunden står under "Afrimning" i [PROTOCOL.md](PROTOCOL.md).
+
 ## Filer
 
 | Fil | Hvad |
@@ -110,6 +116,7 @@ telefonen, hvis broen har været offline i 5 minutter, og igen, når den er tilb
 | `genvex.service` | systemd-unit |
 | `genvex.env.example` | Skabelon til MQTT-indstillingerne |
 | `ha_automation_genvex_offline.yaml` | Offline-alarm |
+| `ha_template_genvex_defrost.yaml` | Udledt afrimning og forventet effekt (Home Assistant-skabeloner) |
 | `genvex_bridge_servicemode.py` | Ældre version, der bruger service mode (målingerne fryser, et lille hop ved refresh) |
 | `readall.py` | Læs alle parametre fra anlægget (kun læsning) |
 | `genvex_pub.py`, `genvex_sub.py` | Send et valg / log alle `genvex/#`-beskeder |
