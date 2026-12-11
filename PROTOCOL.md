@@ -39,7 +39,7 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
 | GT8 | Temperatur i udeluften (den koldeste af de tre) | |
 | GT4 | Temperatur i afkastet efter varmeveksleren (afrimning) | |
 | GRH | Relativ fugt i udsugningsluften, % | |
-| GBS | Bypass-status | 0 |
+| GBS | Bypass-status (viser ikke den manuelle bypass, se "Bypass") | 0 |
 | F1I–F4I | Fan level, indblæsning pr. trin, % | 32 / 52 / 77 / 88 |
 | F1O–F4O | Fan level, udsugning pr. trin, % | 36 / 59 / 87 / 100 |
 | RTS | Set-point, °C | 22 |
@@ -57,7 +57,7 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
 | FL0 | Ukendt | 0 |
 | SVC | Service mode: 1 = manuel, 0 = normal | 0 |
 | SFI / SFO | Manuel hastighed i service mode, % | |
-| SBS | Ukendt (service mode-relateret) | 0 |
+| SBS | Bypass i service mode: 1 = åben, 0 = lukket (PC Tool's "Manual mode") | 0 |
 | IFS / OFS | Ventilatorgrænser. **Rør dem ikke.** | 100 / 100 |
 
 - Temperaturerne er hele grader. Om negative værdier læses rigtigt, er ikke testet.
@@ -81,6 +81,9 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
 - **Anlægget melder ikke, når det afrimer.** Den fulde scanning fandt ingen parameter for det, og
   GFI/GFO viser kun trinnet. Kun indstillingerne kan læses: start under DST (3 °C) i DTI (5,
   formodentlig minutter), stop ved DSP (7 °C) eller efter DMT (30).
+- Ifølge Nilans installationsvejledning (Comfort CT150/CT200, CTS150) er afrimning kun mulig, når
+  udeluften (T8) er under 1 °C. DDT er minimumstiden mellem to afrimninger, og DBS er, om bypass
+  står åben eller lukket under afrimningen (her lukket).
 - **GT4 er afrimningssensoren.** I fire dage (december, udeluft ned til 0 °C) faldt GT4 til 2 °C
   flere gange, men aldrig under 3 °C i mere end 4,6 min i træk, og effekten lå fast på ca. 16 W.
   Der kom altså ingen afrimning, og der er endnu ikke set en.
@@ -95,6 +98,31 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
   gæt, indtil en rigtig afrimning er set.
 - Fugtstyringens trinskift ses i GFI/GFO, og effekten følger inden for få sekunder. Normale
   trinskift ligger kun 1–4 s under 75 % af den forventede effekt.
+
+## Bypass
+
+- **Anlægget har et 100 % bypass-spjæld.** Ifølge Nilans vejledninger leder det udeluften helt uden
+  om varmeveksleren. Det åbner af sig selv, når rumtemperaturen (T3, her GT3) er over det ønskede
+  set-point (RTS, 22 °C), i sommerdrift. Anlægget skifter mellem sommer og vinter, når udeluften i
+  mere end 15 min har været over/under SWT ± SWD (13 ± 1 °C).
+- **Testet 2026-12-11 med SBS i service mode** (`bypass_test.py`, udeluft 4 °C, rum 20 °C,
+  ventilatorerne på trin 1's 32/36 % i 4 min):
+
+  | | GT4 lige efter | 3 min senere |
+  |---|---|---|
+  | `S SBS +00001` (åben) | 4 → 8–9 °C | 6 °C, faldende |
+  | Kontrol, SBS 0 (lukket) | 5 → 5 °C | 5 °C |
+
+  Med åben bypass går der ingen kold luft gennem veksleren, så afkastet (GT4) bliver varmere.
+  Kontrollen med samme hastighed viser, at det ikke skyldes ventilatorerne. Spjældet findes og
+  flytter sig.
+- **GBS forblev 0** under hele testen. Den viser altså ikke den manuelle bypass, sandsynligvis kun
+  den automatiske (sommer). Ikke set endnu.
+- SBS accepteres med `OK` og virker i service mode. Om den nulstilles af sig selv ved SVC 0 eller
+  strømsvigt (som SFI/SFO), er ikke testet, så testen lukker altid med `S SBS +00000` og
+  `S SVC +00000`. Målingerne fryser i service mode, så GT4 læses
+  live lige efter.
+- En natkøling i sommerhalvåret kan derfor bruge anlæggets egen bypass og blot sætte trinnet op.
 
 ## Måde 1: trin-procenterne (F1I–F4O), anbefalet
 
@@ -137,3 +165,5 @@ Scriptene kræver, at broen er stoppet, fordi de bruger porten direkte.
 - `sfi_test.py`: om SFI/SFO huskes gennem SVC-skift.
 - `boot_read.py` / `boot_read_f.py`: læser registrene lige efter et strømsvigt (SVC/SFI/SFO hhv.
   F-værdierne).
+- `bypass_test.py`: åbner bypass i service mode (SBS) i 4 min på trin 1's hastighed og læser GT4
+  før og efter. `--control` gør det samme med lukket bypass. Log i `~/bypass_test.log`.
