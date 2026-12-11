@@ -7,7 +7,9 @@ alt som før.
 
 ## Hvad du får i Home Assistant
 
-- **Ventilation:** en vælger med `Auto (drejeknap)`, `1`, `2`, `3`, `4`.
+- **Ventilation:** en vælger med `Auto (drejeknap)`, `1`, `1.5`, `2`, `2.5`, `3`, `3.5`, `4`.
+- **Tidsboost:** trin 4 i 15, 30, 60 eller 120 minutter, derefter tilbage til valget.
+- **Natkøling** og **hedebeskyttelse** til sommeren (se nedenfor).
 - **Målinger hvert 5. sekund:**
   - temperatur i udsugningsluften (rum), i udeluften og i afkastet
   - luftfugtighed
@@ -43,6 +45,10 @@ anlæggets service mode. Det har tre fordele:
 | 2 | 52/59 % | 77/87 % |
 | 3 | 77/87 % | 77/87 % |
 | 4 | 88/100 % | 88/100 % |
+| 1.5 / 2.5 / 3.5 | 42/48 / 65/73 / 83/94 % | 77/87 / 77/87 / 83/94 % |
+
+Halve trin er midten mellem nabotrinnene. Målt på anlægget her: 1 = 10 W, 1.5 = 12 W, 2 = 16 W,
+2.5 = 25 W, 3 = 36 W, 3.5 = 44 W, 4 = 59 W.
 
 - **Fugt-boost:** anlægget skifter selv til trin 3 ved høj fugt. Et boost bliver aldrig
   langsommere end det valgte trin.
@@ -52,6 +58,34 @@ anlæggets service mode. Det har tre fordele:
 - **Intet 0:** 0 % stopper ikke ventilatorerne. Helt stop = drejeknappen på 0.
 
 Protokollen, parametrene og målingerne bag valgene står i [PROTOCOL.md](PROTOCOL.md).
+
+### Tidsboost
+
+`switch.genvex_tidsboost` kører trin 4 i den tid, `select.genvex_tidsboost_minutter` siger
+(15/30/60/120), og slår så selv fra. Det er broen, der slutter det, så det virker også uden HA og
+fortsætter efter en genstart. `sensor.genvex_tidsboost_slut` viser sluttidspunktet. Trinnet bliver
+aldrig lavere end valget.
+
+### Natkøling og hedebeskyttelse (sommer)
+
+> **Ikke testet på et rigtigt anlæg endnu.** Begge bygger på Nilans vejledning: i sommerdrift
+> åbner anlægget selv bypass, når rummet er varmere end set-pointet (`RTS`). Det er ikke set på
+> anlægget endnu; `summer_test.py` tester det på en dag med over 6 °C ude.
+
+Broen bruger set-pointet som kontakt for bypass: målet (f.eks. 19 °C) = bypass må åbne, 30 =
+bypass holdes lukket, 22 = anlæggets eget (fra).
+
+- **Natkøling** (`switch.genvex_natkoling`): slås til før en varm nat og fra af sig selv om
+  morgenen (start- og sluttid kan vælges). Er det mindst 3 °C koldere ude end inde, og er rummet
+  over målet (`number.genvex_natkoling_mal`), sætter broen set-pointet til målet og ventilatorerne
+  på køletrinnet. Er det varmere ude end inde, holdes bypass lukket. Mindst 10 minutter mellem to
+  skift og hysterese på alle grænser, så den ikke skifter frem og tilbage. Afvises i vinterdrift.
+- **Hedebeskyttelse** (`select.genvex_hedebeskyttelse`, standard `Fra`): er det lige så varmt ude
+  som inde eller varmere, holder broen bypass lukket (set-point 30), så varmeveksleren tager lidt
+  af varmen fra udeluften. `Bypass lukket + trin 1` kører desuden trin 1 (kun når valget er Auto).
+  Slipper, når det er 2 °C koldere ude. Natkølingen har forrang.
+
+Set-pointet sættes tilbage til 22 °C, når broen stopper og starter.
 
 ## Hardware
 

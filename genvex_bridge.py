@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Genvex/Nilan CTS150 <-> Home Assistant bro via USB-serviceporten og MQTT.
 
-Styring:  Auto (drejeknap) / 1 / 2 / 3 / 4
+Styring:  Auto (drejeknap) / 1 / 1.5 / 2 / 2.5 / 3 / 3.5 / 4
+(Halve trin er midten mellem nabotrinnene, f.eks. 1.5 = 42/48 %; de findes kun i broen.)
 (Intet 0: 0 % i F-værdierne stopper ikke ventilatorerne, de kører på inverterens minimum.
  Helt stop = drejeknappen på 0 eller sluk Shelly-stikket.)
 
 Anlægget står altid i normal drift (SVC=0), så målingerne er friske og anlæggets egen
 fugtstyring og afrimning kører. Et valg i HA skrives ind i drejeknappens trin (DIAL_STEP = 2):
   Auto -> de oprindelige procenter (ORIGINAL) på alle trin
-  1..4 -> valgt hastighed i F2I/F2O. Fugt-boost-trinnet (BOOST_STEP = 3) får den højeste af
+  1..4 og halve trin -> valgt hastighed i F2I/F2O. Fugt-boost-trinnet (BOOST_STEP = 3) får den højeste af
           sin oprindelige hastighed og valget, så et boost aldrig bliver langsommere (kun ved 4).
           Trin 1 og 4 beholder deres oprindelige procenter.
 Fugtstyringen skifter selv trin (2 -> 3 ved høj fugt, evt. -> 1 ved lav fugt) og kører så det
@@ -38,6 +39,17 @@ den med det samme:
     anlægget i vinterdrift, bypass er lukket, og der køles ikke.
   - RTS gendannes (ORIGINAL_RTS) ved slut, ved stop og ved start, som trin-procenterne.
 
+Tidsboost: trin 4 (kun 4; trin 3 kører anlægget selv ved fugt) i en valgt tid (15-120 min), derefter tilbage til valget i HA.
+Slutter af sig selv i broen, også uden HA, og fortsætter efter en genstart.
+
+Hedebeskyttelse (sommer, slået fra som standard): er udeluften lige så varm som rummet eller
+varmere, sætter broen RTS 30, så bypass forbliver lukket og veksleren køler den varme udeluft lidt
+med rumluften ("Bypass lukket + trin 1" kører desuden trin 1, så der kommer mindre varm luft ind;
+kun når valget er Auto). Slipper ved ude 2 °C under rummet. Natkølingen har forrang, når den er i
+gang. Samme forudsætning som natkølingen: anlæggets automatiske bypass er ikke set endnu.
+
+Trinnet, der køres, er det højeste af valget i HA, køletrinnet (mens der køles) og tidsboostet.
+
 Målt på anlægget 2026-12-07/08 (se PROTOCOL.md):
 - F-værdierne virker med det samme og GEMMES PERMANENT (overlever strømsvigt). Broen skriver
   derfor kun værdier, der afviger, og kun ved skift, og gendanner ORIGINAL ved Auto, ved stop
@@ -45,6 +57,7 @@ Målt på anlægget 2026-12-07/08 (se PROTOCOL.md):
 - Fugtstyringen skifter selv til trin 3 ved høj fugt (HHL=3; set i HA-historikken).
 """
 
+import datetime
 import glob
 import json
 import logging
@@ -90,11 +103,21 @@ HOLD_RTS = 30                   # set-point, der holder bypass lukket, når ude 
 HOLD_RELEASE_DIFF = 2           # slip "holder lukket", når ude <= rum - 2
 COOL_RESTART_ABOVE = 2          # efter et nået mål køles der først igen, når rummet er målet + 2
 COOL_MIN_SECONDS = 10 * 60      # mindst så længe mellem to skift i køletrinnet
-STATE_FILE = os.path.expanduser("~/genvex_state.json")   # natkølingens indstillinger
+# Tidsboost
+TIMED_BOOST_STEP = "4"          # tidsboostets trin (trin 3 kører anlægget selv ved høj fugt)
+BOOST_MINUTES = ["15", "30", "60", "120"]
+BOOST_MINUTES_DEFAULT = "30"
+# Hedebeskyttelse
+HOT_OFF, HOT_HOLD, HOT_HOLD_1 = "Fra", "Bypass lukket", "Bypass lukket + trin 1"
+HOT_MODES = [HOT_OFF, HOT_HOLD, HOT_HOLD_1]
+
+STATE_FILE = os.path.expanduser("~/genvex_state.json")   # natkøling, tidsboost og hedebeskyttelse
 
 STEPS = {str(k): v for k, v in ORIGINAL.items()}
+# Halve trin: midten mellem nabotrinnene (ORIGINAL), rundet op
+STEPS.update({"1.5": (42, 48), "2.5": (65, 73), "3.5": (83, 94)})
 AUTO = "Auto (drejeknap)"
-OPTIONS = [AUTO, "1", "2", "3", "4"]
+OPTIONS = [AUTO, "1", "1.5", "2", "2.5", "3", "3.5", "4"]
 
 # ------------------------------------------------------------------- konstanter
 BASE = "genvex"
@@ -102,7 +125,9 @@ DISCOVERY = "homeassistant"
 AVAIL = f"{BASE}/status"
 MODE_STATE = f"{BASE}/mode"
 MODE_SET = f"{BASE}/mode/set"
-COOL = f"{BASE}/nightcool"      # + /set, _target(/set), _step(/set), _end(/set), _status
+COOL = f"{BASE}/nightcool"      # + /set, _target(/set), _step(/set), _end(/set), _start(/set), _status
+BOOST = f"{BASE}/tboost"        # + /set, _step(/set), _minutes(/set), _until
+HOT = f"{BASE}/hotday"          # + /set, _status
 DEVICE = {
     "identifiers": ["genvex_cts150"],
     "name": "Genvex",
@@ -272,6 +297,14 @@ class Bridge:
         self.summer = None          # broens bud på anlæggets sommer/vinter-tilstand (None = ukendt)
         self.cool_changed = 0.0
         self.cool_note = ""         # forklaring, når natkølingen er afvist eller slået fra af en fejl
+
+        # Tidsboost og hedebeskyttelse
+        self.boost_step = TIMED_BOOST_STEP
+        self.boost_minutes = BOOST_MINUTES_DEFAULT
+        self.boost_until = 0.0      # 0 = intet boost
+        self.hot_mode = HOT_OFF
+        self.hot_phase = "normal"   # "hold" (holder bypass lukket) eller "normal"
+        self.hot_changed = 0.0
         self.load_state()
 
         self.mq = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="genvex-bridge")
@@ -288,11 +321,15 @@ class Bridge:
         log.info("Forbundet til MQTT")
         self.publish_discovery()
         client.subscribe([(MODE_SET, 0), (f"{COOL}/set", 0), (f"{COOL}_target/set", 0),
-                          (f"{COOL}_step/set", 0), (f"{COOL}_end/set", 0), (f"{COOL}_start/set", 0)])
+                          (f"{COOL}_step/set", 0), (f"{COOL}_end/set", 0), (f"{COOL}_start/set", 0),
+                          (f"{BOOST}/set", 0), (f"{BOOST}_minutes/set", 0),
+                          (f"{HOT}/set", 0)])
         client.publish(AVAIL, "online", retain=True)
         client.publish(MODE_STATE, self.wanted, retain=True)
         with self.lock:
             self.publish_cool()
+            self.publish_boost()
+            self.publish_hot()
 
     def on_message(self, client, userdata, msg):
         if msg.retain:
@@ -302,6 +339,12 @@ class Bridge:
             with self.lock:
                 self.on_cool_message(msg.topic, value)
                 self.publish_cool()
+            return
+        if msg.topic.startswith(BOOST) or msg.topic.startswith(HOT):
+            with self.lock:
+                self.on_boost_hot_message(msg.topic, value)
+                self.publish_boost()
+                self.publish_hot()
             return
         if msg.topic != MODE_SET:
             return
@@ -332,6 +375,13 @@ class Bridge:
             self.cool_end = st["end"]
         if st.get("start") in COOL_STARTS:
             self.cool_start = st["start"]
+        if st.get("boost_minutes") in BOOST_MINUTES:
+            self.boost_minutes = st["boost_minutes"]
+        if st.get("boost_until", 0) > time.time():
+            self.boost_until = float(st["boost_until"])
+            log.info("Tidsboost fortsætter til %s", time.strftime("%H:%M", time.localtime(self.boost_until)))
+        if st.get("hot") in HOT_MODES:
+            self.hot_mode = st["hot"]
         if st.get("until", 0) > time.time():     # genstart midt om natten: fortsæt
             self.cool_until = float(st["until"])
             self.cool_from = float(st.get("from", 0))
@@ -339,7 +389,9 @@ class Bridge:
 
     def save_state(self):
         st = {"target": self.cool_target, "step": self.cool_step, "end": self.cool_end,
-              "start": self.cool_start, "until": self.cool_until, "from": self.cool_from}
+              "start": self.cool_start, "until": self.cool_until, "from": self.cool_from,
+              "boost_minutes": self.boost_minutes,
+              "boost_until": self.boost_until, "hot": self.hot_mode}
         try:
             with open(STATE_FILE + ".tmp", "w") as f:
                 json.dump(st, f)
@@ -459,11 +511,94 @@ class Bridge:
         return {"cool": self.cool_target, "rest": self.cool_target, "hold": HOLD_RTS}.get(
             self.cool_phase, ORIGINAL_RTS)
 
+    def on_boost_hot_message(self, topic, value):
+        """Tidsboost og hedebeskyttelse. Kaldes under self.lock."""
+        now = time.time()
+        if topic == f"{BOOST}/set":
+            if value == "ON":
+                if now < self.frost_until:
+                    log.warning("Frostsikring aktiv, ignorerer tidsboost")
+                    return
+                self.boost_until = now + int(self.boost_minutes) * 60
+                log.info("Tidsboost: trin %s i %s min", self.boost_step, self.boost_minutes)
+            elif value == "OFF" and self.boost_until:
+                self.boost_until = 0.0
+                log.info("Tidsboost stoppet")
+            else:
+                return
+        elif topic == f"{BOOST}_minutes/set" and value in BOOST_MINUTES:
+            self.boost_minutes = value
+        elif topic == f"{HOT}/set" and value in HOT_MODES:
+            self.hot_mode = value
+            log.info("Hedebeskyttelse: %s", value)
+        else:
+            return
+        self.save_state()
+
+    def hot_tick(self):
+        """Hedebeskyttelsens tilstand (self.hot_phase) og status-tekst. Kaldes under self.lock,
+        efter cool_tick. Natkølingen har forrang, når den er i gang."""
+        now = time.time()
+        if self.hot_mode == HOT_OFF:
+            self.hot_phase = "normal"
+            return "Fra"
+        if self.cool_until and now >= self.cool_from:
+            self.hot_phase = "normal"
+            return "Natkølingen har overtaget"
+        gt3, gt8 = self.values.get("GT3"), self.values.get("GT8")
+        winter = self.winter()
+        if None in (gt3, gt8) or winter:
+            want = "normal"
+        elif gt8 >= gt3 or (self.hot_phase == "hold" and gt8 > gt3 - HOLD_RELEASE_DIFF):
+            want = "hold"
+        else:
+            want = "normal"
+        if want != self.hot_phase and (winter or now - self.hot_changed >= COOL_MIN_SECONDS):
+            log.info("Hedebeskyttelse: %s -> %s (rum %s, ude %s)", self.hot_phase, want, gt3, gt8)
+            self.hot_phase = want
+            self.hot_changed = now
+        if self.hot_phase == "hold":
+            return "Holder bypass lukket (ude varmere end rum)" + (" · trin 1" if self.hot_mode == HOT_HOLD_1 else "")
+        if None in (gt3, gt8):
+            return "Venter på målinger"
+        if winter:
+            return "Pause: vinterdrift"
+        return "Venter: ude køligere end rum"
+
+    def wanted_rts(self):
+        """Set-pointet lige nu: natkølingens, ellers 30 mens hedebeskyttelsen holder lukket, ellers 22."""
+        rts = self.cool_rts()
+        if rts == ORIGINAL_RTS and self.hot_phase == "hold":
+            return HOLD_RTS
+        return rts
+
     def effective_mode(self):
-        """Det trin-valg, der skal køre: brugerens valg, hævet til køletrinnet, mens der køles."""
-        if self.cool_phase == "cool" and (self.wanted == AUTO or int(self.wanted) < int(self.cool_step)):
-            return self.cool_step
-        return self.wanted
+        """Det trin-valg, der skal køre: det højeste af brugerens valg, køletrinnet (mens der køles)
+        og tidsboostet. Hedebeskyttelsens trin 1 kun, når intet af det hæver trinnet, og valget er Auto."""
+        rank = lambda m: 2 if m == AUTO else float(m)
+        cands = [self.wanted]
+        if self.cool_phase == "cool":
+            cands.append(self.cool_step)
+        if self.boost_until:
+            cands.append(self.boost_step)
+        best = max(cands, key=rank)         # ved lighed vinder brugerens valg (står først)
+        if best == AUTO and self.hot_phase == "hold" and self.hot_mode == HOT_HOLD_1:
+            return "1"
+        return best
+
+    def publish_boost(self):
+        pub = self.mq.publish
+        pub(BOOST, "ON" if self.boost_until else "OFF", retain=True)
+        pub(f"{BOOST}_step", "", retain=True)       # ryd det tidligere trin-valg (fjernet 2026-12-11)
+        pub(f"{BOOST}_minutes", self.boost_minutes, retain=True)
+        until = (datetime.datetime.fromtimestamp(self.boost_until, datetime.timezone.utc).isoformat()
+                 if self.boost_until else "None")
+        pub(f"{BOOST}_until", until, retain=True)
+
+    def publish_hot(self, status=None):
+        self.mq.publish(HOT, self.hot_mode, retain=True)
+        if status is not None:
+            self.mq.publish(f"{HOT}_status", status, retain=True)
 
     def publish_cool(self, status=None):
         pub = self.mq.publish
@@ -561,6 +696,40 @@ class Bridge:
             "state_topic": f"{COOL}_status",
             "icon": "mdi:weather-night",
         })
+        cfg("switch", "tidsboost", {
+            "name": "Tidsboost",
+            "command_topic": f"{BOOST}/set",
+            "state_topic": BOOST,
+            "icon": "mdi:fan-plus",
+        })
+        # Trin-valget for tidsboost er fjernet (altid trin 4): tom config sletter entiteten i HA
+        self.mq.publish(f"{DISCOVERY}/select/genvex/tidsboost_trin/config", "", retain=True)
+        cfg("select", "tidsboost_minutter", {
+            "name": "Tidsboost minutter",
+            "command_topic": f"{BOOST}_minutes/set",
+            "state_topic": f"{BOOST}_minutes",
+            "options": BOOST_MINUTES,
+            "icon": "mdi:timer-outline",
+            "entity_category": "config",
+        })
+        cfg("sensor", "tidsboost_slut", {
+            "name": "Tidsboost slut",
+            "state_topic": f"{BOOST}_until",
+            "device_class": "timestamp",
+            "icon": "mdi:timer-sand",
+        })
+        cfg("select", "hedebeskyttelse", {
+            "name": "Hedebeskyttelse",
+            "command_topic": f"{HOT}/set",
+            "state_topic": HOT,
+            "options": HOT_MODES,
+            "icon": "mdi:weather-sunny-alert",
+        })
+        cfg("sensor", "hedebeskyttelse_status", {
+            "name": "Hedebeskyttelse status",
+            "state_topic": f"{HOT}_status",
+            "icon": "mdi:weather-sunny-alert",
+        })
         cfg("binary_sensor", "service", {
             "name": "Styret fra HA",
             "state_topic": f"{BASE}/service",
@@ -615,6 +784,11 @@ class Bridge:
                 log.warning("GT4 = %s under %s, skifter til Auto", gt4, FROST_LIMIT)
                 self.wanted = AUTO
                 self.cool_phase = "normal"
+                self.hot_phase = "normal"
+                if self.boost_until:
+                    self.boost_until = 0.0
+                    self.save_state()
+                    self.publish_boost()
                 self.frost_until = time.time() + FROST_HOLD_SECONDS
             frost = time.time() < self.frost_until
             self.mq.publish(f"{BASE}/frost", "ON" if frost else "OFF", retain=True)
@@ -625,8 +799,14 @@ class Bridge:
                 log.info("Natkøling slut")
                 self.cool_until = 0.0
                 self.save_state()
+            if self.boost_until and time.time() >= self.boost_until:
+                log.info("Tidsboost slut")
+                self.boost_until = 0.0
+                self.save_state()
+                self.publish_boost()
             status = self.cool_tick()
-            rts_want = self.cool_rts()
+            hot_status = self.hot_tick()
+            rts_want = self.wanted_rts()
             if rts_want != self.rts_set:
                 if self.sync_rts(rts_want):
                     self.rts_set = rts_want
@@ -637,8 +817,9 @@ class Bridge:
                     log.warning(self.cool_note)
                     self.save_state()
                 else:
-                    log.warning("Kunne ikke gendanne set-point %d, prøver igen", ORIGINAL_RTS)
+                    log.warning("Kunne ikke sætte set-point %d, prøver igen", rts_want)
             self.publish_cool(status)
+            self.publish_hot(hot_status)
 
             mode = self.effective_mode()
             if self.dirty or mode != self.applied:
