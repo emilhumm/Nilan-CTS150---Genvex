@@ -29,42 +29,51 @@ Skriv: S XXX +NNNNN\r     -> OK\r\n   (eller ERR)
 ## Parametre
 
 Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det testede anlæg.
+"Accepterer" er det interval, `S` svarer `OK` på (se "Grænser" nedenfor); "læs" = kun læsning.
 
-| Param | PC Tool / betydning | Værdi |
-|---|---|---|
-| ALR | Alarmkode | 0 |
-| MBV | Softwareversion (116 = 1.16) | 116 |
-| GFI / GFO | Det trin, indblæsning/udsugning faktisk kører, inkl. fugt-boost (kun læsning) | 2 |
-| GT3 | Temperatur i udsugningsluften fra rummene | ca. 20–22 |
-| GT8 | Temperatur i udeluften (den koldeste af de tre) | |
-| GT4 | Temperatur i afkastet efter varmeveksleren (afrimning) | |
-| GRH | Relativ fugt i udsugningsluften, % | |
-| GBS | Bypass-status (viser ikke den manuelle bypass, se "Bypass") | 0 |
-| F1I–F4I | Fan level, indblæsning pr. trin, % | 32 / 52 / 77 / 88 |
-| F1O–F4O | Fan level, udsugning pr. trin, % | 36 / 59 / 87 / 100 |
-| RTS | Set-point, °C | 22 |
-| LOT | Low | 0 |
-| FCP | Cleaning (filterrens, sandsynligvis dage) | 360 |
-| DST | Defrosting Start T, °C | 3 |
-| DTI | Defrosting Start time | 5 |
-| DSP | Defrosting Stop T, °C | 7 |
-| DMT | Defrosting Maximal time | 30 |
-| DDT | Defrosting Delay time | 300 |
-| DBS | Defrosting Bypass state (0 = Close) | 0 |
-| SWT | Summer/Winter Switch, °C (accepterer 5 og op; 0–4 og negative værdier giver `ERR`) | 13 |
-| SWD | Summer/Winter Dead-band | 1 |
-| LHL / HHL | Low / Hi humidity: trinnet fugtstyringen skifter til | 1 / 3 |
-| FL0 | Ukendt | 0 |
-| SVC | Service mode: 1 = manuel, 0 = normal | 0 |
-| SFI / SFO | Manuel hastighed i service mode, % | |
-| SBS | Bypass i service mode: 1 = åben, 0 = lukket (PC Tool's "Manual mode") | 0 |
-| IFS / OFS | Ventilatorgrænser. **Rør dem ikke.** | 100 / 100 |
+| Param | PC Tool / betydning | Værdi | Accepterer |
+|---|---|---|---|
+| ALR | Alarmkode | 0 | læs |
+| MBV | Softwareversion (116 = 1.16) | 116 | læs |
+| GFI / GFO | Det trin, indblæsning/udsugning faktisk kører, inkl. fugt-boost (kun læsning) | 2 | læs |
+| GT3 | Temperatur i udsugningsluften fra rummene | ca. 20–22 | læs |
+| GT8 | Temperatur i udeluften (den koldeste af de tre) | | læs |
+| GT4 | Temperatur i afkastet efter varmeveksleren (afrimning) | | læs |
+| GRH | Relativ fugt i udsugningsluften, % | | læs |
+| GBS | Bypass-status (viser ikke den manuelle bypass, se "Bypass") | 0 | læs |
+| F1I–F4I | Fan level, indblæsning pr. trin, % | 32 / 52 / 77 / 88 | 0–100 |
+| F1O–F4O | Fan level, udsugning pr. trin, % | 36 / 59 / 87 / 100 | 0–100 |
+| RTS | Set-point, °C | 22 | 5–50 |
+| LOT | Low (ukendt; intervallet tyder på en temperatur) | 0 | −3 til 1 |
+| FCP | Cleaning (filterrens, sandsynligvis dage) | 360 | ikke testet |
+| DST | Defrosting Start T, °C | 3 | 1–5 |
+| DTI | Defrosting Start time | 5 | 1–10 |
+| DSP | Defrosting Stop T, °C | 7 | 2–12 |
+| DMT | Defrosting Maximal time | 30 | 5–60 |
+| DDT | Defrosting Delay time | 300 | 15–760 |
+| DBS | Defrosting Bypass state (0 = Close) | 0 | 0–1 |
+| SWT | Summer/Winter Switch, °C | 13 | 5–30 |
+| SWD | Summer/Winter Dead-band | 1 | 1–10 |
+| LHL / HHL | Low / Hi humidity: trinnet fugtstyringen skifter til | 1 / 3 | 0–4 |
+| FL0 | Ukendt | 0 | ikke testet |
+| SVC | Service mode: 1 = manuel, 0 = normal | 0 | ikke testet |
+| SFI / SFO | Manuel hastighed i service mode, % | | ikke testet |
+| SBS | Bypass i service mode: 1 = åben, 0 = lukket (PC Tool's "Manual mode") | 0 | ikke testet |
+| IFS / OFS | Ventilatorgrænser. **Rør dem ikke.** | 100 / 100 | **rør ikke** |
 
-- Temperaturerne er hele grader. Om negative værdier læses rigtigt, er ikke testet.
+- Temperaturerne er hele grader. Negative værdier læses og skrives som `-00003` (set på LOT); om
+  temperaturerne under 0 °C læses rigtigt, er ikke set endnu.
 - **Placeringen af GT3/GT4/GT8** er bestemt ud fra PC Tool's diagram og et døgns målinger: GT8 var
   koldest (døgnmin 1 °C), GT4 lidt varmere (døgnmin 3 °C). Den er ikke målt med et separat
   termometer.
 - Enhederne for afrimningstiderne og FCP er ukendte.
+- **Grænser** (`limits_probe.py`, 2026-12-11): for hver indstilling er laveste og højeste værdi
+  fundet ved halvering, med `S` og kontrol af tilbagelæsningen, og den oprindelige værdi er sat
+  tilbage. Det forudsætter, at de accepterede værdier ligger i ét sammenhængende interval. Uden for
+  intervallet svarer anlægget `ERR` og beholder den gamle værdi. Negative værdier skrives som
+  `-00003` (accepteres af LOT). Trin-procenterne er kun testet på trin 4 (F4I/F4O); de andre trin
+  antages at være ens. FCP og FL0 er ikke testet, fordi en skrivning måske nulstiller en
+  filtertæller, og SVC/SFI/SFO/SBS og IFS/OFS heller ikke.
 - **Listen er komplet:** en scanning af alle 33.696 navne `[A-Z][A-Z0-9][A-Z0-9]` med `G` gav
   præcis de 37 parametre ovenfor. Alle andre navne gav `ERR`.
 - **Fugt-drejeknappen på panelet kan ikke læses.** Med knappen på 30 og på 45 var alle 37
@@ -171,6 +180,8 @@ Scriptene kræver, at broen er stoppet, fordi de bruger porten direkte.
   F-værdierne).
 - `bypass_test.py`: åbner bypass i service mode (SBS) i 4 min på trin 1's hastighed og læser GT4
   før og efter. `--control` gør det samme med lukket bypass. Log i `~/bypass_test.log`.
+- `limits_probe.py`: finder det accepterede interval for hver skrivbar indstilling (se "Grænser")
+  og gendanner alle værdier. Log i `~/limits_probe.log`.
 - `summer_test.py`: sætter SWT 5 og RTS 18 (trin 2 på trin 1's hastighed), venter højst 30 min på,
   at bypass åbner af sig selv (GBS eller GT4 +3 °C), og gendanner alt. Stopper uden at ændre noget,
   hvis udeluften er for kold. Log i `~/summer_test.log`.
