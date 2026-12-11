@@ -51,7 +51,7 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
 | DMT | Defrosting Maximal time | 30 |
 | DDT | Defrosting Delay time | 300 |
 | DBS | Defrosting Bypass state (0 = Close) | 0 |
-| SWT | Summer/Winter Switch, °C | 13 |
+| SWT | Summer/Winter Switch, °C (accepterer 5 og op; 0–4 og negative værdier giver `ERR`) | 13 |
 | SWD | Summer/Winter Dead-band | 1 |
 | LHL / HHL | Low / Hi humidity: trinnet fugtstyringen skifter til | 1 / 3 |
 | FL0 | Ukendt | 0 |
@@ -123,6 +123,10 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
   `S SVC +00000`. Målingerne fryser i service mode, så GT4 læses
   live lige efter.
 - En natkøling i sommerhalvåret kan derfor bruge anlæggets egen bypass og blot sætte trinnet op.
+- **Den automatiske bypass er ikke testet endnu.** Forsøget 2026-12-11 (udeluft 1 °C) med at sætte
+  SWT og RTS ned strandede på, at SWT ikke kan sættes under 5: `S SWT -00003` og `S SWT +00000` til
+  `+00004` gav `ERR`, og `+00005` gav `OK`. Med SWT 5 og SWD 1 skifter anlægget først til sommer, når
+  udeluften er over 6 °C, så testen kræver en mildere dag. `summer_test.py` er klar til den.
 
 ## Måde 1: trin-procenterne (F1I–F4O), anbefalet
 
@@ -167,3 +171,6 @@ Scriptene kræver, at broen er stoppet, fordi de bruger porten direkte.
   F-værdierne).
 - `bypass_test.py`: åbner bypass i service mode (SBS) i 4 min på trin 1's hastighed og læser GT4
   før og efter. `--control` gør det samme med lukket bypass. Log i `~/bypass_test.log`.
+- `summer_test.py`: sætter SWT 5 og RTS 18 (trin 2 på trin 1's hastighed), venter højst 30 min på,
+  at bypass åbner af sig selv (GBS eller GT4 +3 °C), og gendanner alt. Stopper uden at ændre noget,
+  hvis udeluften er for kold. Log i `~/summer_test.log`.
