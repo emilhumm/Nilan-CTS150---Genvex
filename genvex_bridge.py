@@ -14,7 +14,9 @@ fugtstyring og afrimning kører. Et valg i HA skrives ind i drejeknappens trin (
 Fugtstyringen skifter selv trin (2 -> 3 ved høj fugt, evt. -> 1 ved lav fugt) og kører så det
 trins hastighed. Står drejeknappen ikke på 2, har valget i HA ingen virkning.
 
-Natkøling (sommer), slås til i HA før en varm nat og fra af sig selv om morgenen:
+Natkøling (sommer), slås til i HA før en varm nat og fra af sig selv om morgenen. Med en starttid
+(f.eks. 22:00) gør den intet før da (RTS 22, brugerens trin); slås den til inde i tidsrummet, starter
+den med det samme:
   - Broen styrer bypass via set-pointet (RTS): i sommerdrift åbner anlægget selv bypass, når rummet
     (GT3) er over set-pointet. Det er Nilans beskrevne logik; den automatiske bypass er ikke set på
     dette anlæg endnu (se PROTOCOL.md).
@@ -80,6 +82,8 @@ COOL_STEPS = ["2", "3", "4"]
 COOL_STEP_DEFAULT = "3"
 COOL_ENDS = ["05:00", "06:00", "07:00", "08:00", "09:00"]
 COOL_END_DEFAULT = "07:00"
+COOL_STARTS = ["Nu", "20:00", "21:00", "22:00", "23:00", "00:00"]   # før starttiden gør natkølingen intet
+COOL_START_DEFAULT = "Nu"
 COOL_START_DIFF = 3             # køl, når ude <= rum - 3
 COOL_STOP_DIFF = 0              # stop, når ude >= rum - 0 (ikke længere koldere)
 HOLD_RTS = 30                   # set-point, der holder bypass lukket, når ude er varmere end rum
@@ -260,7 +264,9 @@ class Bridge:
         self.cool_target = COOL_TARGET_DEFAULT
         self.cool_step = COOL_STEP_DEFAULT
         self.cool_end = COOL_END_DEFAULT
+        self.cool_start = COOL_START_DEFAULT
         self.cool_until = 0.0       # 0 = fra; ellers slut-tidspunktet
+        self.cool_from = 0.0        # starttidspunktet; før det gør natkølingen intet
         self.cool_phase = "normal"  # "cool" (køler), "rest" (hviler), "hold" (holder bypass lukket), "normal"
         self.cool_reached = False   # målet er nået i nat (så køles der først igen ved målet + 2)
         self.summer = None          # broens bud på anlæggets sommer/vinter-tilstand (None = ukendt)
@@ -282,7 +288,7 @@ class Bridge:
         log.info("Forbundet til MQTT")
         self.publish_discovery()
         client.subscribe([(MODE_SET, 0), (f"{COOL}/set", 0), (f"{COOL}_target/set", 0),
-                          (f"{COOL}_step/set", 0), (f"{COOL}_end/set", 0)])
+                          (f"{COOL}_step/set", 0), (f"{COOL}_end/set", 0), (f"{COOL}_start/set", 0)])
         client.publish(AVAIL, "online", retain=True)
         client.publish(MODE_STATE, self.wanted, retain=True)
         with self.lock:
@@ -324,19 +330,33 @@ class Bridge:
             self.cool_step = st["step"]
         if st.get("end") in COOL_ENDS:
             self.cool_end = st["end"]
+        if st.get("start") in COOL_STARTS:
+            self.cool_start = st["start"]
         if st.get("until", 0) > time.time():     # genstart midt om natten: fortsæt
             self.cool_until = float(st["until"])
+            self.cool_from = float(st.get("from", 0))
             log.info("Natkøling fortsætter til %s", time.strftime("%H:%M", time.localtime(self.cool_until)))
 
     def save_state(self):
         st = {"target": self.cool_target, "step": self.cool_step, "end": self.cool_end,
-              "until": self.cool_until}
+              "start": self.cool_start, "until": self.cool_until, "from": self.cool_from}
         try:
             with open(STATE_FILE + ".tmp", "w") as f:
                 json.dump(st, f)
             os.replace(STATE_FILE + ".tmp", STATE_FILE)
         except OSError as e:
             log.warning("Kunne ikke gemme %s: %s", STATE_FILE, e)
+
+    def set_window(self):
+        """Slut = næste gang klokken er sluttiden; start = starttiden før den (eller nu).
+        Slås natkølingen til inde i tidsrummet (f.eks. kl. 1 med 22-07), er start allerede passeret."""
+        self.cool_until = next_time(self.cool_end)
+        if self.cool_start == "Nu":
+            self.cool_from = time.time()
+        else:
+            (sh, sm), (eh, em) = (map(int, x.split(":")) for x in (self.cool_start, self.cool_end))
+            span = ((eh * 60 + em) - (sh * 60 + sm)) % 1440
+            self.cool_from = self.cool_until - span * 60
 
     def winter(self):
         """True, hvis anlægget står i vinterdrift. Samme grænser som anlægget: vinter under
@@ -358,10 +378,11 @@ class Bridge:
                     self.cool_note = "Ikke slået til: vinterdrift (ude %s °C)" % self.values.get("GT8")
                     log.warning("Natkøling afvist: %s", self.cool_note)
                     return
-                self.cool_until = next_time(self.cool_end)
+                self.set_window()
                 self.cool_note = ""
                 self.cool_reached = False
-                log.info("Natkøling til, mål %d °C, trin %s, slut %s", self.cool_target, self.cool_step, self.cool_end)
+                log.info("Natkøling til, mål %d °C, trin %s, %s-%s", self.cool_target, self.cool_step,
+                         time.strftime("%H:%M", time.localtime(self.cool_from)), self.cool_end)
             elif value == "OFF" and self.cool_until:
                 self.cool_until = 0.0
                 log.info("Natkøling fra")
@@ -376,7 +397,11 @@ class Bridge:
         elif topic == f"{COOL}_end/set" and value in COOL_ENDS:
             self.cool_end = value
             if self.cool_until:
-                self.cool_until = next_time(value)
+                self.set_window()
+        elif topic == f"{COOL}_start/set" and value in COOL_STARTS:
+            self.cool_start = value
+            if self.cool_until:
+                self.set_window()
         else:
             return
         self.save_state()
@@ -388,6 +413,9 @@ class Bridge:
         if not self.cool_until:
             self.cool_phase = "normal"
             return self.cool_note or "Fra"
+        if now < self.cool_from:
+            self.cool_phase = "normal"
+            return "Starter kl. %s" % time.strftime("%H:%M", time.localtime(self.cool_from))
         gt3, gt8 = self.values.get("GT3"), self.values.get("GT8")
         winter, frost = self.winter(), now < self.frost_until
         phase = self.cool_phase
@@ -443,6 +471,7 @@ class Bridge:
         pub(f"{COOL}_target", self.cool_target, retain=True)
         pub(f"{COOL}_step", self.cool_step, retain=True)
         pub(f"{COOL}_end", self.cool_end, retain=True)
+        pub(f"{COOL}_start", self.cool_start, retain=True)
         if status is not None:
             pub(f"{COOL}_status", status, retain=True)
 
@@ -517,6 +546,14 @@ class Bridge:
             "state_topic": f"{COOL}_end",
             "options": COOL_ENDS,
             "icon": "mdi:clock-end",
+            "entity_category": "config",
+        })
+        cfg("select", "nightcool_start", {
+            "name": "Natkøling start",
+            "command_topic": f"{COOL}_start/set",
+            "state_topic": f"{COOL}_start",
+            "options": COOL_STARTS,
+            "icon": "mdi:clock-start",
             "entity_category": "config",
         })
         cfg("sensor", "nightcool_status", {
