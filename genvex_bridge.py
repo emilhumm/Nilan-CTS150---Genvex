@@ -14,6 +14,28 @@ fugtstyring og afrimning kører. Et valg i HA skrives ind i drejeknappens trin (
 Fugtstyringen skifter selv trin (2 -> 3 ved høj fugt, evt. -> 1 ved lav fugt) og kører så det
 trins hastighed. Står drejeknappen ikke på 2, har valget i HA ingen virkning.
 
+Natkøling (sommer), slås til i HA før en varm nat og fra af sig selv om morgenen:
+  - Broen styrer bypass via set-pointet (RTS): i sommerdrift åbner anlægget selv bypass, når rummet
+    (GT3) er over set-pointet. Det er Nilans beskrevne logik; den automatiske bypass er ikke set på
+    dette anlæg endnu (se PROTOCOL.md).
+  Tilstande, mindst 10 min mellem to skift (hvert skift gemmes permanent i anlægget). Målingerne er
+  hele grader, så hver grænse har mindst 2 °C hysterese:
+  - Køler: udeluften (GT8) er mindst 3 °C koldere end rummet (GT3), og rummet er over målet (efter
+    et nået mål: mindst 2 °C over). RTS = målet (standard 19 °C), så anlægget åbner bypass, og
+    broen kører køletrinnet (standard 3). Stopper, når udeluften ikke længere er koldere, eller
+    målet er nået.
+  - Hviler: udeluften er koldere end rummet, men der køles ikke (målet er nået, eller forskellen er
+    lille). RTS = målet, så anlægget selv styrer bypass omkring målet; ventilatorerne på valget i HA.
+  - Holder lukket: udeluften er lige så varm som rummet eller varmere. RTS = 30, så bypass forbliver
+    lukket, og varmeveksleren køler den indblæste luft lidt med den kølige rumluft. Slipper, når
+    udeluften er 2 °C koldere end rummet.
+  - Normal: vinterdrift, frostsikring eller manglende målinger. RTS = det oprindelige set-point.
+    Vinterdrift følger anlæggets egne grænser: under SWT - SWD (12 °C) og først sommer igen over
+    SWT + SWD (14 °C).
+  - Anlæggets sommer/vinter-grænse (SWT ± SWD, her 13 ± 1 °C) ændres ikke: under SWT - SWD står
+    anlægget i vinterdrift, bypass er lukket, og der køles ikke.
+  - RTS gendannes (ORIGINAL_RTS) ved slut, ved stop og ved start, som trin-procenterne.
+
 Målt på anlægget 2026-12-07/08 (se PROTOCOL.md):
 - F-værdierne virker med det samme og GEMMES PERMANENT (overlever strømsvigt). Broen skriver
   derfor kun værdier, der afviger, og kun ved skift, og gendanner ORIGINAL ved Auto, ved stop
@@ -50,6 +72,22 @@ ORIGINAL = {1: (32, 36), 2: (52, 59), 3: (77, 87), 4: (88, 100)}
 DIAL_STEP = 2                   # drejeknappens faste position; valget i HA skrives her
 BOOST_STEP = 3                  # fugtstyringens høj-fugt-trin (HHL=3); hæves kun, hvis valget er hurtigere
 
+# Natkøling
+ORIGINAL_RTS = 22               # anlæggets set-point, aflæst 2026-12-08; anlægget accepterer 5-30
+COOL_TARGET_DEFAULT = 19        # mål for rummet, °C
+COOL_TARGET_MIN, COOL_TARGET_MAX = 16, 22
+COOL_STEPS = ["2", "3", "4"]
+COOL_STEP_DEFAULT = "3"
+COOL_ENDS = ["05:00", "06:00", "07:00", "08:00", "09:00"]
+COOL_END_DEFAULT = "07:00"
+COOL_START_DIFF = 3             # køl, når ude <= rum - 3
+COOL_STOP_DIFF = 0              # stop, når ude >= rum - 0 (ikke længere koldere)
+HOLD_RTS = 30                   # set-point, der holder bypass lukket, når ude er varmere end rum
+HOLD_RELEASE_DIFF = 2           # slip "holder lukket", når ude <= rum - 2
+COOL_RESTART_ABOVE = 2          # efter et nået mål køles der først igen, når rummet er målet + 2
+COOL_MIN_SECONDS = 10 * 60      # mindst så længe mellem to skift i køletrinnet
+STATE_FILE = os.path.expanduser("~/genvex_state.json")   # natkølingens indstillinger
+
 STEPS = {str(k): v for k, v in ORIGINAL.items()}
 AUTO = "Auto (drejeknap)"
 OPTIONS = [AUTO, "1", "2", "3", "4"]
@@ -60,6 +98,7 @@ DISCOVERY = "homeassistant"
 AVAIL = f"{BASE}/status"
 MODE_STATE = f"{BASE}/mode"
 MODE_SET = f"{BASE}/mode/set"
+COOL = f"{BASE}/nightcool"      # + /set, _target(/set), _step(/set), _end(/set), _status
 DEVICE = {
     "identifiers": ["genvex_cts150"],
     "name": "Genvex",
@@ -106,6 +145,14 @@ DIAGNOSTICS = [
 DIAG_SECONDS = 3600
 
 log = logging.getLogger("genvex")
+
+
+def next_time(hhmm):
+    """Tidsstempel for næste gang klokken er hhmm (lokal tid)."""
+    t = time.localtime()
+    h, m = (int(x) for x in hhmm.split(":"))
+    end = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, h, m, 0, 0, 0, -1))
+    return end + 86400 if end <= time.time() else end
 
 
 def target_table(mode):
@@ -204,6 +251,22 @@ class Bridge:
         self.frost_until = 0.0
         self.next_diag = 0.0
         self.stop = threading.Event()
+        self.values = {}            # seneste målinger
+        self.diag = {}              # seneste indstillinger (rå tal)
+        self.applied = None         # det trin-valg, der sidst er skrevet til anlægget
+        self.rts_set = None         # det set-point, broen sidst har sikret (None = tjek ved start)
+
+        # Natkøling
+        self.cool_target = COOL_TARGET_DEFAULT
+        self.cool_step = COOL_STEP_DEFAULT
+        self.cool_end = COOL_END_DEFAULT
+        self.cool_until = 0.0       # 0 = fra; ellers slut-tidspunktet
+        self.cool_phase = "normal"  # "cool" (køler), "rest" (hviler), "hold" (holder bypass lukket), "normal"
+        self.cool_reached = False   # målet er nået i nat (så køles der først igen ved målet + 2)
+        self.summer = None          # broens bud på anlæggets sommer/vinter-tilstand (None = ukendt)
+        self.cool_changed = 0.0
+        self.cool_note = ""         # forklaring, når natkølingen er afvist eller slået fra af en fejl
+        self.load_state()
 
         self.mq = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="genvex-bridge")
         self.mq.username_pw_set(MQTT_USER, MQTT_PASS)
@@ -218,14 +281,24 @@ class Bridge:
             return
         log.info("Forbundet til MQTT")
         self.publish_discovery()
-        client.subscribe(MODE_SET)
+        client.subscribe([(MODE_SET, 0), (f"{COOL}/set", 0), (f"{COOL}_target/set", 0),
+                          (f"{COOL}_step/set", 0), (f"{COOL}_end/set", 0)])
         client.publish(AVAIL, "online", retain=True)
         client.publish(MODE_STATE, self.wanted, retain=True)
+        with self.lock:
+            self.publish_cool()
 
     def on_message(self, client, userdata, msg):
-        if msg.topic != MODE_SET or msg.retain:
+        if msg.retain:
             return
         value = msg.payload.decode("utf-8", "replace").strip()
+        if msg.topic.startswith(COOL):
+            with self.lock:
+                self.on_cool_message(msg.topic, value)
+                self.publish_cool()
+            return
+        if msg.topic != MODE_SET:
+            return
         if value not in OPTIONS:
             log.warning("Ukendt valg: %r", value)
             return
@@ -237,6 +310,152 @@ class Bridge:
             self.wanted = value
             self.dirty = True
         log.info("Nyt valg fra HA: %s", value)
+
+    # ---- natkøling
+    def load_state(self):
+        try:
+            with open(STATE_FILE) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            return
+        if COOL_TARGET_MIN <= st.get("target", 0) <= COOL_TARGET_MAX:
+            self.cool_target = int(st["target"])
+        if st.get("step") in COOL_STEPS:
+            self.cool_step = st["step"]
+        if st.get("end") in COOL_ENDS:
+            self.cool_end = st["end"]
+        if st.get("until", 0) > time.time():     # genstart midt om natten: fortsæt
+            self.cool_until = float(st["until"])
+            log.info("Natkøling fortsætter til %s", time.strftime("%H:%M", time.localtime(self.cool_until)))
+
+    def save_state(self):
+        st = {"target": self.cool_target, "step": self.cool_step, "end": self.cool_end,
+              "until": self.cool_until}
+        try:
+            with open(STATE_FILE + ".tmp", "w") as f:
+                json.dump(st, f)
+            os.replace(STATE_FILE + ".tmp", STATE_FILE)
+        except OSError as e:
+            log.warning("Kunne ikke gemme %s: %s", STATE_FILE, e)
+
+    def winter(self):
+        """True, hvis anlægget står i vinterdrift. Samme grænser som anlægget: vinter under
+        SWT - SWD, sommer over SWT + SWD, uændret imellem (anlæggets 15 min forsinkelse er udeladt)."""
+        gt8, swt, swd = self.values.get("GT8"), self.diag.get("SWT"), self.diag.get("SWD")
+        if None in (gt8, swt, swd):
+            return self.summer is False
+        if gt8 < swt - swd:
+            self.summer = False
+        elif gt8 > swt + swd or self.summer is None:
+            self.summer = gt8 >= swt if self.summer is None else True
+        return not self.summer
+
+    def on_cool_message(self, topic, value):
+        """Kaldes under self.lock."""
+        if topic == f"{COOL}/set":
+            if value == "ON" and not self.cool_until:
+                if self.winter():
+                    self.cool_note = "Ikke slået til: vinterdrift (ude %s °C)" % self.values.get("GT8")
+                    log.warning("Natkøling afvist: %s", self.cool_note)
+                    return
+                self.cool_until = next_time(self.cool_end)
+                self.cool_note = ""
+                self.cool_reached = False
+                log.info("Natkøling til, mål %d °C, trin %s, slut %s", self.cool_target, self.cool_step, self.cool_end)
+            elif value == "OFF" and self.cool_until:
+                self.cool_until = 0.0
+                log.info("Natkøling fra")
+        elif topic == f"{COOL}_target/set":
+            try:
+                v = int(round(float(value)))
+            except ValueError:
+                return
+            self.cool_target = min(max(v, COOL_TARGET_MIN), COOL_TARGET_MAX)
+        elif topic == f"{COOL}_step/set" and value in COOL_STEPS:
+            self.cool_step = value
+        elif topic == f"{COOL}_end/set" and value in COOL_ENDS:
+            self.cool_end = value
+            if self.cool_until:
+                self.cool_until = next_time(value)
+        else:
+            return
+        self.save_state()
+
+    def cool_tick(self):
+        """Vælger natkølingens tilstand (self.cool_phase) og returnerer status-teksten.
+        Kaldes under self.lock."""
+        now = time.time()
+        if not self.cool_until:
+            self.cool_phase = "normal"
+            return self.cool_note or "Fra"
+        gt3, gt8 = self.values.get("GT3"), self.values.get("GT8")
+        winter, frost = self.winter(), now < self.frost_until
+        phase = self.cool_phase
+        start_above = self.cool_target + (COOL_RESTART_ABOVE if self.cool_reached else 1)
+        if None in (gt3, gt8) or winter or frost:
+            want = "normal"
+        elif gt8 >= gt3 or (phase == "hold" and gt8 > gt3 - HOLD_RELEASE_DIFF):
+            want = "hold"
+        elif phase == "cool" and gt3 > self.cool_target and gt8 < gt3 - COOL_STOP_DIFF:
+            want = "cool"
+        elif phase != "cool" and gt3 >= start_above and gt8 <= gt3 - COOL_START_DIFF:
+            want = "cool"
+        else:
+            want = "rest"
+        if want != phase and (winter or frost or now - self.cool_changed >= COOL_MIN_SECONDS):
+            if phase == "cool" and gt3 is not None and gt3 <= self.cool_target:
+                self.cool_reached = True
+            self.cool_phase = want
+            self.cool_changed = now
+            log.info("Natkøling: %s -> %s (rum %s, ude %s, mål %d)", phase, want, gt3, gt8, self.cool_target)
+        if self.cool_phase == "cool":
+            return "Køler"
+        if self.cool_phase == "hold":
+            return "Holder bypass lukket (ude varmere end rum)"
+        if None in (gt3, gt8):
+            return "Venter på målinger"
+        if frost:
+            return "Pause: frostsikring"
+        if winter:
+            return "Pause: vinterdrift (ude under %d °C)" % (self.diag["SWT"] - self.diag["SWD"])
+        if gt3 < start_above:
+            return "Mål nået" if self.cool_reached or gt3 <= self.cool_target else "Venter: tæt på målet"
+        if gt8 > gt3 - COOL_START_DIFF:
+            return "Venter: ude ikke koldt nok"
+        return "Venter"
+
+    def cool_rts(self):
+        """Det set-point, natkølingen vil have lige nu."""
+        if not self.cool_until:
+            return ORIGINAL_RTS
+        return {"cool": self.cool_target, "rest": self.cool_target, "hold": HOLD_RTS}.get(
+            self.cool_phase, ORIGINAL_RTS)
+
+    def effective_mode(self):
+        """Det trin-valg, der skal køre: brugerens valg, hævet til køletrinnet, mens der køles."""
+        if self.cool_phase == "cool" and (self.wanted == AUTO or int(self.wanted) < int(self.cool_step)):
+            return self.cool_step
+        return self.wanted
+
+    def publish_cool(self, status=None):
+        pub = self.mq.publish
+        pub(COOL, "ON" if self.cool_until else "OFF", retain=True)
+        pub(f"{COOL}_target", self.cool_target, retain=True)
+        pub(f"{COOL}_step", self.cool_step, retain=True)
+        pub(f"{COOL}_end", self.cool_end, retain=True)
+        if status is not None:
+            pub(f"{COOL}_status", status, retain=True)
+
+    def sync_rts(self, want):
+        current = self.dev.get("RTS")
+        if current == want:
+            return True
+        if current is None or not self.dev.set("RTS", want):
+            return False
+        ok = self.dev.get("RTS") == want
+        log.info("Set-point %s -> %s (%s)", current, want, "OK" if ok else "FEJL")
+        self.next_diag = 0.0
+        return ok
 
     def publish_discovery(self):
         def cfg(component, key, payload):
@@ -269,6 +488,42 @@ class Bridge:
             if unit:
                 p["unit_of_measurement"] = unit
             cfg("sensor", param.lower(), p)
+        cfg("switch", "nightcool", {
+            "name": "Natkøling",
+            "command_topic": f"{COOL}/set",
+            "state_topic": COOL,
+            "icon": "mdi:weather-night",
+        })
+        cfg("number", "nightcool_target", {
+            "name": "Natkøling mål",
+            "command_topic": f"{COOL}_target/set",
+            "state_topic": f"{COOL}_target",
+            "min": COOL_TARGET_MIN, "max": COOL_TARGET_MAX, "step": 1,
+            "unit_of_measurement": "°C",
+            "device_class": "temperature",
+            "entity_category": "config",
+        })
+        cfg("select", "nightcool_step", {
+            "name": "Natkøling trin",
+            "command_topic": f"{COOL}_step/set",
+            "state_topic": f"{COOL}_step",
+            "options": COOL_STEPS,
+            "icon": "mdi:fan-chevron-up",
+            "entity_category": "config",
+        })
+        cfg("select", "nightcool_end", {
+            "name": "Natkøling slut",
+            "command_topic": f"{COOL}_end/set",
+            "state_topic": f"{COOL}_end",
+            "options": COOL_ENDS,
+            "icon": "mdi:clock-end",
+            "entity_category": "config",
+        })
+        cfg("sensor", "nightcool_status", {
+            "name": "Natkøling status",
+            "state_topic": f"{COOL}_status",
+            "icon": "mdi:weather-night",
+        })
         cfg("binary_sensor", "service", {
             "name": "Styret fra HA",
             "state_topic": f"{BASE}/service",
@@ -299,6 +554,7 @@ class Bridge:
             value = self.dev.get(param)
             if value is None:
                 continue
+            self.diag[param] = value
             if param == "MBV":
                 value = f"{value // 100}.{value % 100:02d}"
             self.mq.publish(f"{BASE}/{param.lower()}", value, retain=True)
@@ -306,6 +562,7 @@ class Bridge:
 
     def loop_once(self):
         values, svc = self.poll()
+        self.values = values
         if time.time() >= self.next_diag:
             self.poll_diagnostics()
 
@@ -317,22 +574,44 @@ class Bridge:
         with self.lock:
             # Frostsikring
             gt4 = values.get("GT4")
-            if self.wanted != AUTO and gt4 is not None and gt4 < FROST_LIMIT:
+            if self.effective_mode() != AUTO and gt4 is not None and gt4 < FROST_LIMIT:
                 log.warning("GT4 = %s under %s, skifter til Auto", gt4, FROST_LIMIT)
                 self.wanted = AUTO
-                self.dirty = True
+                self.cool_phase = "normal"
                 self.frost_until = time.time() + FROST_HOLD_SECONDS
             frost = time.time() < self.frost_until
             self.mq.publish(f"{BASE}/frost", "ON" if frost else "OFF", retain=True)
 
-            if self.dirty:
-                mode = self.wanted
+            # Natkøling: sluttid, tilstand, set-point. Afvises set-pointet, slås natkølingen fra,
+            # før køletrinnet skrives.
+            if self.cool_until and time.time() >= self.cool_until:
+                log.info("Natkøling slut")
+                self.cool_until = 0.0
+                self.save_state()
+            status = self.cool_tick()
+            rts_want = self.cool_rts()
+            if rts_want != self.rts_set:
+                if self.sync_rts(rts_want):
+                    self.rts_set = rts_want
+                elif self.cool_until:
+                    self.cool_until = 0.0
+                    self.cool_phase = "normal"
+                    self.cool_note = status = "Fejl: anlægget afviste set-point %d" % rts_want
+                    log.warning(self.cool_note)
+                    self.save_state()
+                else:
+                    log.warning("Kunne ikke gendanne set-point %d, prøver igen", ORIGINAL_RTS)
+            self.publish_cool(status)
+
+            mode = self.effective_mode()
+            if self.dirty or mode != self.applied:
                 if self.apply(mode):
                     self.dirty = False
+                    self.applied = mode
                 self.next_diag = 0.0    # vis de nye trin-procenter i HA ved næste runde
-                self.mq.publish(MODE_STATE, mode, retain=True)
+                self.mq.publish(MODE_STATE, self.wanted, retain=True)
 
-            controlled = self.wanted != AUTO and not self.dirty
+            controlled = mode != AUTO and not self.dirty
             self.mq.publish(f"{BASE}/service", "ON" if controlled else "OFF", retain=True)
 
     def run(self):
@@ -346,6 +625,7 @@ class Bridge:
                 self.dev.close()
                 with self.lock:
                     self.dirty = True
+                    self.rts_set = None
             self.stop.wait(POLL_SECONDS)
         self.shutdown()
 
@@ -354,6 +634,7 @@ class Bridge:
         try:
             ok, written = self.dev.sync(ORIGINAL)
             log.info("Gendannet: %s, %d værdier skrevet", "OK" if ok else "FEJL", written)
+            log.info("Set-point %s", "OK" if self.sync_rts(ORIGINAL_RTS) else "FEJL")
         except Exception as e:
             log.error("Kunne ikke gendanne: %s", e)
         self.mq.publish(AVAIL, "offline", retain=True)
