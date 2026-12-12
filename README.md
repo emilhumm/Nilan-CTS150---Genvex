@@ -138,9 +138,10 @@ telefonen, hvis broen har været offline i 5 minutter, og igen, når den er tilb
 
 ## Afrimning i Home Assistant
 
-Anlægget melder ikke, når det afrimer. [ha_template_genvex_defrost.yaml](ha_template_genvex_defrost.yaml)
-gætter det ud fra afkasttemperaturen og effekten på anlæggets stik (kræver en effektmåler, f.eks.
-en Shelly Plug). Baggrunden står under "Afrimning" i [PROTOCOL.md](PROTOCOL.md).
+Anlægget melder ikke, når det afrimer, men det kan ses: indblæsningen står på trin 0, mens
+udsugningen kører, i ca. 3 min. [ha_template_genvex_defrost.yaml](ha_template_genvex_defrost.yaml)
+laver en sensor ud fra det. Ved frost skifter anlægget desuden selv hele tiden mellem trin 1 og 2.
+Det er normalt. Baggrunden står under "Afrimning" i [PROTOCOL.md](PROTOCOL.md).
 
 ## Filer
 
@@ -150,7 +151,7 @@ en Shelly Plug). Baggrunden står under "Afrimning" i [PROTOCOL.md](PROTOCOL.md)
 | `genvex.service` | systemd-unit |
 | `genvex.env.example` | Skabelon til MQTT-indstillingerne |
 | `ha_automation_genvex_offline.yaml` | Offline-alarm |
-| `ha_template_genvex_defrost.yaml` | Udledt afrimning og forventet effekt (Home Assistant-skabeloner) |
+| `ha_template_genvex_defrost.yaml` | Afrimning (Home Assistant-skabeloner) |
 | `genvex_bridge_servicemode.py` | Ældre version, der bruger service mode (målingerne fryser, et lille hop ved refresh) |
 | `readall.py` | Læs alle parametre fra anlægget (kun læsning) |
 | `genvex_pub.py`, `genvex_sub.py` | Send et valg / log alle `genvex/#`-beskeder |

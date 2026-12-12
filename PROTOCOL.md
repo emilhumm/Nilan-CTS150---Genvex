@@ -61,8 +61,9 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
 | SBS | Bypass i service mode: 1 = åben, 0 = lukket (PC Tool's "Manual mode") | 0 | ikke testet |
 | IFS / OFS | Ventilatorgrænser. **Rør dem ikke.** | 100 / 100 | **rør ikke** |
 
-- Temperaturerne er hele grader. Negative værdier læses og skrives som `-00003` (set på LOT); om
-  temperaturerne under 0 °C læses rigtigt, er ikke set endnu.
+- Temperaturerne er hele grader. Negative værdier læses og skrives som `-00003` (set på LOT). GT8
+  har vist −1 °C (2026-12-12), og værdien skifter jævnt mellem −1, 0 og 1 °C. Minusgrader læses
+  altså, men er ikke sammenlignet med et separat termometer.
 - **Placeringen af GT3/GT4/GT8** er bestemt ud fra PC Tool's diagram og et døgns målinger: GT8 var
   koldest (døgnmin 1 °C), GT4 lidt varmere (døgnmin 3 °C). Den er ikke målt med et separat
   termometer.
@@ -95,18 +96,40 @@ Navnene i PC Tool-kolonnen er fra *Installer PC Tool*. Værdierne er fra det tes
   står åben eller lukket under afrimningen (her lukket).
 - **GT4 er afrimningssensoren.** I fire dage (december, udeluft ned til 0 °C) faldt GT4 til 2 °C
   flere gange, men aldrig under 3 °C i mere end 4,6 min i træk, og effekten lå fast på ca. 16 W.
-  Der kom altså ingen afrimning, og der er endnu ikke set en.
+  Der kom ingen afrimning i de dage.
+- **Afrimningen er set (2026-12-12).** Med udeluft på −1 til 1 °C afrimede anlægget 5 gange på et
+  døgn (00:25, 06:45, 15:54, 20:57, 22:08), mens broen stod på Auto og ikke skrev noget. Alle så
+  ens ud:
+
+  | | Før | Under (ca. 3 min) | Efter |
+  |---|---|---|---|
+  | GFI (indblæsning) | 1–2 | **0** | 2 |
+  | GFO (udsugning) | 1–2 | 1–2, normalt 2 | 2 |
+  | GT4 | 0–2 °C | stiger ca. 1 °C hvert 20.–30. sekund | 7–8 °C, så starter indblæsningen |
+  | Effekt (stik) | 10–17 W | ca. 12 W | ca. 17 W |
+
+  Indblæsningen stopper, og den varme udsugningsluft tør veksleren op, til GT4 når DSP (7 °C).
+  Varigheden var 2,7–3,2 min, så DMT (30) blev ikke nået. GFI = 0 sker ikke på andre tidspunkter.
+  Broen kan heller ikke give det, for den skriver kun trin-procenter (laveste 32 %). Det er
+  derfor en sikker signatur. Desuden blev GFI = 0 set i 27 min 2026-12-11 kl. 17:28 (GT4 2 → 6 °C).
+  Det var lige efter test af bypass og grænser med broen stoppet, så det er usikkert, om det var en
+  afrimning, der løb til DMT.
+- **Trin 1 ↔ 2 skifter hele tiden ved frost.** Når GT4 er 0–2 °C og udeluften −1 til 0 °C, skifter
+  anlægget GFI og GFO hver for sig mellem trin 1 og 2 med få sekunders mellemrum, og effekten følger
+  med (ca. 9–17 W). Det skete 2026-12-12 kl. 07–10, 17–19 og 21–22, op til ca. 390 skift i timen. I
+  de varmere timer (GT4 3 °C og op) skete det ikke. Fugten lå fast på ca. 50 %, og broen stod på
+  Auto, så det er anlæggets egen styring og ikke fugtstyringen. Formålet er sandsynligvis at holde
+  veksleren fri for is, men det står ikke i de manualer, vi har set. Lyden er altså normal ved frost.
 - Broens frostsikring (GT4 < 3 °C → Auto i 30 min) er ikke anlæggets afrimning. Den gør kun noget,
-  når et trin fra HA er valgt.
+  når et trin fra HA er valgt. Ved frost vil den derfor slå et valgt trin fra med det samme.
 - **En afrimning kan ikke startes udefra.** Den eneste vej ville være at skrive D-parametrene
   (f.eks. hæve DST), og det er utestet og gemmes permanent. Det er ikke prøvet.
-- **Afrimningen kan gættes i Home Assistant** ud fra GT4 og effekten på stikket:
-  [ha_template_genvex_defrost.yaml](ha_template_genvex_defrost.yaml). Først når GT4 har været
-  kold, tæller et fald i effekten under det normale for det trin, anlægget melder (så fugtstyringens
-  trinskift ikke tæller). Det samme gør et skift ned til trin 1, mens GT4 stiger. Signaturen er et
-  gæt, indtil en rigtig afrimning er set.
-- Fugtstyringens trinskift ses i GFI/GFO, og effekten følger inden for få sekunder. Normale
-  trinskift ligger kun 1–4 s under 75 % af den forventede effekt.
+- **Afrimningen kan ses i Home Assistant**:
+  [ha_template_genvex_defrost.yaml](ha_template_genvex_defrost.yaml). Afrimning = GFI 0, mens GFO
+  er 1 eller mere, og GT4 har været under DST inden for 40 min, holdt i 20 s. Den første udgave
+  gættede ud fra effekten på stikket og et skift ned til trin 1. Den missede alle fem afrimninger og
+  talte i stedet skiftene mellem trin 1 og 2 lige efter en afrimning med.
+- Fugtstyringens trinskift ses i GFI/GFO, og effekten følger inden for få sekunder.
 
 ## Bypass
 

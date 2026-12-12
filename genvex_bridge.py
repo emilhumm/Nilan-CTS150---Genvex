@@ -91,9 +91,9 @@ BOOST_STEP = 3                  # fugtstyringens høj-fugt-trin (HHL=3); hæves 
 ORIGINAL_RTS = 22               # anlæggets set-point, aflæst 2026-12-08; anlægget accepterer 5-30
 COOL_TARGET_DEFAULT = 19        # mål for rummet, °C
 COOL_TARGET_MIN, COOL_TARGET_MAX = 16, 22
-COOL_STEPS = ["2", "3", "4"]
+COOL_STEPS = ["2", "3", "3.5", "4"]
 COOL_STEP_DEFAULT = "3"
-COOL_ENDS = ["05:00", "06:00", "07:00", "08:00", "09:00"]
+COOL_ENDS = ["04:00", "05:00", "06:00", "07:00", "08:00", "09:00"]
 COOL_END_DEFAULT = "07:00"
 COOL_STARTS = ["Nu", "20:00", "21:00", "22:00", "23:00", "00:00"]   # før starttiden gør natkølingen intet
 COOL_START_DEFAULT = "Nu"
